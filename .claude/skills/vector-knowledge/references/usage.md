@@ -8,10 +8,14 @@ V4 签名（`OSS4-HMAC-SHA256`）由脚本内部实现。
 
 > 下文命令均在**仓库根目录**执行；脚本随 skill 一起分发，路径固定为
 > `.claude/skills/vector-knowledge/scripts/vector_ingest.py`。
+> `vector_ingest.py` 是薄入口，依赖同目录的 `vector_knowledge/` 包；
+> 复制到其他仓库时必须整个 `scripts/` 目录一起带走。
 
 ## 前提
 
 1. 已创建 OSS 向量 Bucket 与索引，且索引维度与 `--dimension` 一致；
+   写入时脚本会调用 `GetVectorIndex` 预检（需要 `oss:GetVectorIndex` 权限，
+   缺失时仅告警不阻断）；
 2. 环境变量已注入凭证（不会写入命令行，避免出现在进程列表）：
 
 ```bash
@@ -20,6 +24,9 @@ export ALIBABA_CLOUD_ACCESS_KEY_ID="..."                # OSS V4 签名
 export ALIBABA_CLOUD_ACCESS_KEY_SECRET="..."
 export OSS_VECTOR_ACCOUNT_ID="<阿里云账号 ID>"           # 也可用 --account-id
 ```
+
+`OSS_VECTOR_ACCOUNT_ID` 未设置时回落到 `ALIBABA_CLOUD_ACCOUNT_ID`（CNB 开发容器
+会注入该变量），两者都没有时必须显式传 `--account-id`。
 
 可选环境变量：`OSS_VECTOR_BUCKET`、`OSS_VECTOR_INDEX`、`OSS_VECTOR_REGION`、
 `OSS_VECTOR_ENDPOINT`；命令行参数优先级更高。
@@ -47,6 +54,29 @@ python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
   --embed-batch-size 10 --vector-batch-size 100 \
   <目录>
 ```
+
+## 索引检查
+
+```bash
+# 查看索引配置与状态（只读，不消耗嵌入额度）
+python .claude/skills/vector-knowledge/scripts/vector_ingest.py --index-info
+
+# 机器可读输出
+python .claude/skills/vector-knowledge/scripts/vector_ingest.py --index-info --json
+```
+
+写入模式在调用百炼嵌入前会自动执行一次 `GetVectorIndex` 预检：
+
+| 预检结果 | 行为 |
+| --- | --- |
+| 维度匹配且 `status == enable` | 正常写入 |
+| 索引不存在（404 `NoSuchVectorIndex`） | 直接退出，提示先创建索引 |
+| 维度与 `--dimension` 不一致 | 直接退出，避免写入后被检索忽略 |
+| `status` 为 `creating` / `deleting` | 直接退出，等待索引可用 |
+| 403 `AccessDenied` 或网络异常 | 仅告警，继续写入 |
+
+最后一行是有意设计：只具备数据面权限的凭证不能调用 `GetVectorIndex`，
+但不能因此阻断导入。`--dry-run` 不触发预检，也不调用任何 API。
 
 ## 仓库隔离
 
@@ -124,6 +154,26 @@ python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
 {"content": "与 text 等价", "metadata": {"kind": "pitfall"}}
 ```
 
+`record.text` 是**被嵌入的内容**；`metadata.text` 是**检索时可回读的原文**，
+两者互不影响。需要「检索即得原文」时两个都写：
+
+```json
+{"text": "≤600 字的结论", "metadata": {"title": "...", "kind": "pitfall", "text": "完整原文"}}
+```
+
+## 原文回读
+
+向量桶只存 `key` + 向量 + metadata，**不存正文**，embedding 不可逆，无法从向量反推文本。
+检索结果里的 `metadata.text` 是唯一的原文来源：
+
+- 写入时在 JSONL 的 `metadata.text` 里带原文，`--query --json` 就能直接拿到；
+- 单条 metadata 上限为 **2048 字节**（服务端 `VectorIndexParameterInvalid`），
+  中文按 UTF-8 约 3 字节/字，正文建议控制在 600 字以内；
+- 已有条目没有 `text` 时，用**相同 `key`** 重新导入一份带 `metadata.text` 的 JSONL 即可覆盖补全，
+  不会产生重复条目（`--kind` 会被记录里的 `metadata.kind` 覆盖）；
+- 没有 `text` 且 `source` 指向仓库文件时，回到源仓库读文件，或用**相同**
+  `--chunk-size` / `--chunk-overlap` 重新切片后取 `metadata.chunk` 对应那片。
+
 ## 主键与幂等
 
 文本文件的向量主键为 `cnb:<仓库哈希>:<来源路径哈希>:<切片序号>`。对同一仓库、
@@ -137,4 +187,6 @@ python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
 - 单次 `PutVectors` 最多 500 条向量；
 - 单次 `QueryVectors` 的 `--top-k` 范围为 1~500；
 - `text-embedding-v4` 的 `dimension` 必须与索引维度一致（默认 1024）；
+- 单条向量的 metadata 序列化后不超过 **2048 字节**，超限时 `PutVectors` 返回
+  `VectorIndexParameterInvalid`，整批写入失败；
 - 网络失败、429/5xx 会按指数退避重试，其余错误直接退出并打印响应体。

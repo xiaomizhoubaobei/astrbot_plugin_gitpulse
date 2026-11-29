@@ -1,6 +1,5 @@
 """Tests for the vector_ingest.py tool bundled with the vector-knowledge skill."""
 
-import importlib.util
 import json
 import sys
 import urllib.parse
@@ -10,20 +9,25 @@ from types import SimpleNamespace
 
 import pytest
 
-_SCRIPT_PATH = (
+_SCRIPTS_DIR = (
     Path(__file__).resolve().parents[1]
     / ".claude"
     / "skills"
     / "vector-knowledge"
     / "scripts"
-    / "vector_ingest.py"
 )
-_SPEC = importlib.util.spec_from_file_location("vector_ingest", _SCRIPT_PATH)
-assert _SPEC is not None and _SPEC.loader is not None
-vector_ingest = importlib.util.module_from_spec(_SPEC)
-# dataclass 在 exec 时需要能从 sys.modules 找到所属模块
-sys.modules["vector_ingest"] = vector_ingest
-_SPEC.loader.exec_module(vector_ingest)
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from vector_knowledge import chunking  # noqa: E402  # isort: skip
+from vector_knowledge import cli  # noqa: E402  # isort: skip
+from vector_knowledge import embedding  # noqa: E402  # isort: skip
+from vector_knowledge import errors  # noqa: E402  # isort: skip
+from vector_knowledge import ingest  # noqa: E402  # isort: skip
+from vector_knowledge import models  # noqa: E402  # isort: skip
+from vector_knowledge import oss  # noqa: E402  # isort: skip
+from vector_knowledge import vectors  # noqa: E402  # isort: skip
+import vector_ingest  # noqa: E402  # isort: skip
 
 
 def _options(**overrides):
@@ -53,14 +57,12 @@ def _oss_config(**overrides):
         "access_key_secret": "sk",
     }
     values.update(overrides)
-    return vector_ingest.OssConfig(**values)
+    return models.OssConfig(**values)
 
 
 def test_uri_encode_encodes_arn_but_keeps_slashes():
     """ARN 中的冒号必须编码，路径分隔符保留."""
-    encoded = vector_ingest._uri_encode(
-        "acs:ossvector:cn-shanghai:123:demo", keep_slash=True
-    )
+    encoded = oss._uri_encode("acs:ossvector:cn-shanghai:123:demo", keep_slash=True)
 
     assert encoded == "acs%3Aossvector%3Acn-shanghai%3A123%3Ademo"
 
@@ -74,7 +76,7 @@ def test_build_canonical_request_matches_oss_v4_layout():
         "x-oss-date": "20260101T000000Z",
     }
 
-    canonical = vector_ingest.build_canonical_request(
+    canonical = oss.build_canonical_request(
         "POST",
         "/acs%3Aossvector%3Acn-shanghai%3A123%3Ademo/",
         "putVectors",
@@ -104,7 +106,7 @@ def test_sign_v4_returns_expected_authorization():
         "x-oss-date": "20260101T000000Z",
     }
 
-    authorization = vector_ingest.sign_v4(
+    authorization = oss.sign_v4(
         "POST",
         "/acs%3Aossvector%3Acn-shanghai%3A123%3Ademo/",
         "putVectors",
@@ -127,7 +129,7 @@ def test_chunk_text_respects_size_limit():
     """每个切片都不得超过 chunk_size."""
     text = ("第一段内容。" * 40 + "\n\n") * 3
 
-    chunks = vector_ingest.chunk_text(text, chunk_size=100, overlap=20)
+    chunks = chunking.chunk_text(text, chunk_size=100, overlap=20)
 
     assert len(chunks) > 1
     assert all(len(chunk) <= 100 for chunk in chunks)
@@ -137,7 +139,7 @@ def test_chunk_text_prefers_sentence_boundary():
     """窗口内存在句号时应在句号后断开."""
     text = "A" * 60 + "。" + "B" * 60
 
-    chunks = vector_ingest.chunk_text(text, chunk_size=70, overlap=10)
+    chunks = chunking.chunk_text(text, chunk_size=70, overlap=10)
 
     assert chunks[0] == "A" * 60 + "。"
     assert chunks[0].endswith("。")
@@ -145,13 +147,13 @@ def test_chunk_text_prefers_sentence_boundary():
 
 def test_chunk_text_short_input_is_single_chunk():
     """短文本不切片."""
-    assert vector_ingest.chunk_text("hello", 100, 10) == ["hello"]
+    assert chunking.chunk_text("hello", 100, 10) == ["hello"]
 
 
 def test_chunk_text_rejects_non_positive_size():
     """chunk_size 非正数属于配置错误."""
-    with pytest.raises(vector_ingest.IngestError):
-        vector_ingest.chunk_text("hello", 0, 0)
+    with pytest.raises(errors.IngestError):
+        chunking.chunk_text("hello", 0, 0)
 
 
 def test_chunks_from_jsonl_supports_text_content_and_custom_key(tmp_path):
@@ -171,8 +173,8 @@ def test_chunks_from_jsonl_supports_text_content_and_custom_key(tmp_path):
     )
 
     repo = "XMZZUZHI/Astrbot/astrbot_plugin_github_webhook"
-    repo_prefix = vector_ingest._repo_key_prefix("cnb", repo)
-    chunks = vector_ingest._chunks_from_jsonl(path, _options())
+    repo_prefix = chunking._repo_key_prefix("cnb", repo)
+    chunks = chunking._chunks_from_jsonl(path, _options())
 
     assert [chunk.text for chunk in chunks] == ["内容一", "内容二"]
     assert chunks[0].metadata["repo"] == "owner/repo"
@@ -188,7 +190,7 @@ def test_chunks_from_text_sets_title_and_tags(tmp_path):
     path = tmp_path / "doc.md"
     path.write_text("# 标题\n\n正文内容。", encoding="utf-8")
 
-    chunks = vector_ingest._chunks_from_text(path, _options(tags=["cnb", "gpg"]))
+    chunks = chunking._chunks_from_text(path, _options(tags=["cnb", "gpg"]))
 
     assert len(chunks) == 1
     assert chunks[0].metadata["title"] == "标题"
@@ -202,10 +204,10 @@ def test_chunks_from_text_sets_title_and_tags(tmp_path):
 def test_default_key_is_stable_and_scope_sensitive():
     """同一仓库/来源/序号稳定；不同序号或不同仓库不冲突."""
     repo = "XMZZUZHI/Astrbot/astrbot_plugin_github_webhook"
-    first = vector_ingest._default_key("cnb", repo, "docs/a.md", 0)
-    second = vector_ingest._default_key("cnb", repo, "docs/a.md", 0)
-    other = vector_ingest._default_key("cnb", repo, "docs/a.md", 1)
-    other_repo = vector_ingest._default_key("cnb", "XMZZUZHI/market", "docs/a.md", 0)
+    first = chunking._default_key("cnb", repo, "docs/a.md", 0)
+    second = chunking._default_key("cnb", repo, "docs/a.md", 0)
+    other = chunking._default_key("cnb", repo, "docs/a.md", 1)
+    other_repo = chunking._default_key("cnb", "XMZZUZHI/market", "docs/a.md", 0)
 
     assert first == second
     assert first != other
@@ -227,22 +229,22 @@ def test_default_key_is_stable_and_scope_sensitive():
 )
 def test_parse_repo_from_remote(remote, expected):
     """应从 https / ssh / scp 形式的 origin URL 解析仓库标识."""
-    assert vector_ingest.parse_repo_from_remote(remote) == expected
+    assert chunking.parse_repo_from_remote(remote) == expected
 
 
 @pytest.mark.parametrize("repo", ["../evil", "owner", "owner/repo/../x", "a b/c"])
 def test_normalize_repo_rejects_invalid(repo):
     """非法仓库标识必须被拒绝，避免进入 metadata/key."""
-    assert vector_ingest.normalize_repo(repo) is None
+    assert chunking.normalize_repo(repo) is None
 
 
 def test_repo_group_for_cnb_and_github_paths():
     """CNB 三级路径取第二段，GitHub 两级路径取 owner."""
     assert (
-        vector_ingest.repo_group("XMZZUZHI/Astrbot/astrbot_plugin_github_webhook")
+        chunking.repo_group("XMZZUZHI/Astrbot/astrbot_plugin_github_webhook")
         == "Astrbot"
     )
-    assert vector_ingest.repo_group("owner/repo") == "owner"
+    assert chunking.repo_group("owner/repo") == "owner"
 
 
 def test_dry_run_does_not_require_credentials(monkeypatch, tmp_path, capsys):
@@ -254,12 +256,13 @@ def test_dry_run_does_not_require_credentials(monkeypatch, tmp_path, capsys):
         "OSS_ACCESS_KEY_SECRET",
         "DASHSCOPE_API_KEY",
         "OSS_VECTOR_ACCOUNT_ID",
+        "ALIBABA_CLOUD_ACCOUNT_ID",
     ):
         monkeypatch.delenv(name, raising=False)
     path = tmp_path / "note.md"
     path.write_text("# 标题\n\n正文内容。", encoding="utf-8")
 
-    exit_code = vector_ingest.main(
+    exit_code = cli.main(
         [
             "--dry-run",
             "--repo",
@@ -282,12 +285,13 @@ def test_real_run_reports_missing_credentials(monkeypatch, tmp_path, capsys):
         "OSS_ACCESS_KEY_SECRET",
         "DASHSCOPE_API_KEY",
         "OSS_VECTOR_ACCOUNT_ID",
+        "ALIBABA_CLOUD_ACCOUNT_ID",
     ):
         monkeypatch.delenv(name, raising=False)
     path = tmp_path / "note.md"
     path.write_text("正文内容。", encoding="utf-8")
 
-    exit_code = vector_ingest.main([str(path)])
+    exit_code = cli.main([str(path)])
 
     assert exit_code == 2
     assert "缺少必要配置" in capsys.readouterr().err
@@ -310,7 +314,7 @@ def test_invalid_batch_or_dimension_returns_clean_error(
     path = tmp_path / "note.md"
     path.write_text("正文内容。", encoding="utf-8")
 
-    exit_code = vector_ingest.main(
+    exit_code = cli.main(
         [
             "--dry-run",
             "--repo",
@@ -329,8 +333,8 @@ def test_http_request_rejects_non_https():
     url = urllib.parse.urlunsplit(("http", "example.com", "/", "", ""))
     request = urllib.request.Request(url, data=b"{}", method="POST")
 
-    with pytest.raises(vector_ingest.IngestError, match="仅允许 https"):
-        vector_ingest._http_request(request, timeout=1, retries=0)
+    with pytest.raises(errors.IngestError, match="仅允许 https"):
+        oss._http_request(request, timeout=1, retries=0)
 
 
 def test_query_vectors_builds_expected_payload(monkeypatch):
@@ -341,9 +345,9 @@ def test_query_vectors_builds_expected_payload(monkeypatch):
         captured.update(operation=operation, body=body)
         return {"vectors": [{"key": "k1", "distance": 0.1, "metadata": {}}]}
 
-    monkeypatch.setattr(vector_ingest, "_oss_vector_request", fake_request)
+    monkeypatch.setattr(oss, "_oss_vector_request", fake_request)
 
-    result = vector_ingest.query_vectors(
+    result = vectors.query_vectors(
         _oss_config(),
         "idx",
         [0.1, 0.2],
@@ -373,9 +377,9 @@ def test_list_vectors_paginates_and_combines(monkeypatch):
             return {"vectors": [{"key": "a"}], "nextToken": "t1"}
         return {"vectors": [{"key": "b"}], "nextToken": ""}
 
-    monkeypatch.setattr(vector_ingest, "_oss_vector_request", fake_request)
+    monkeypatch.setattr(oss, "_oss_vector_request", fake_request)
 
-    result = vector_ingest.list_vectors(_oss_config(), "idx")
+    result = vectors.list_vectors(_oss_config(), "idx")
 
     assert [vector["key"] for vector in result] == ["a", "b"]
     assert calls[0][0] == "listVectors"
@@ -391,9 +395,9 @@ def test_list_vectors_applies_repo_filter(monkeypatch):
         captured.update(body)
         return {"vectors": [], "nextToken": ""}
 
-    monkeypatch.setattr(vector_ingest, "_oss_vector_request", fake_request)
+    monkeypatch.setattr(oss, "_oss_vector_request", fake_request)
 
-    vector_ingest.list_vectors(_oss_config(), "idx", repo="owner/repo")
+    vectors.list_vectors(_oss_config(), "idx", repo="owner/repo")
 
     assert captured["filter"] == {"repo": {"$eq": "owner/repo"}}
 
@@ -404,16 +408,16 @@ def test_list_vectors_detects_repeated_token(monkeypatch):
     def fake_request(config, operation, body):
         return {"vectors": [], "nextToken": "same"}
 
-    monkeypatch.setattr(vector_ingest, "_oss_vector_request", fake_request)
+    monkeypatch.setattr(oss, "_oss_vector_request", fake_request)
 
-    with pytest.raises(vector_ingest.IngestError, match="重复"):
-        vector_ingest.list_vectors(_oss_config(), "idx")
+    with pytest.raises(errors.IngestError, match="重复"):
+        vectors.list_vectors(_oss_config(), "idx")
 
 
 def test_list_repo_counts_groups_by_metadata(monkeypatch):
     """按 metadata.repo 统计数量，缺失的归入 (unassigned)."""
     monkeypatch.setattr(
-        vector_ingest,
+        vectors,
         "list_vectors",
         lambda config, index: [
             {"key": "1", "metadata": {"repo": "a/b"}},
@@ -423,23 +427,23 @@ def test_list_repo_counts_groups_by_metadata(monkeypatch):
         ],
     )
 
-    counts = vector_ingest.list_repo_counts(_oss_config(), "idx")
+    counts = vectors.list_repo_counts(_oss_config(), "idx")
 
     assert counts == {"a/b": 2, "c/d": 1, "(unassigned)": 1}
 
 
 def test_delete_vectors_batches_keys(monkeypatch):
     """DeleteVectors 单批超过上限时应拆分."""
-    monkeypatch.setattr(vector_ingest, "MAX_DELETE_BATCH", 2)
+    monkeypatch.setattr(vectors, "MAX_DELETE_BATCH", 2)
     calls = []
 
     def fake_request(config, operation, body):
         calls.append((operation, body))
         return {}
 
-    monkeypatch.setattr(vector_ingest, "_oss_vector_request", fake_request)
+    monkeypatch.setattr(oss, "_oss_vector_request", fake_request)
 
-    deleted = vector_ingest.delete_vectors(_oss_config(), "idx", ["a", "b", "c"])
+    deleted = vectors.delete_vectors(_oss_config(), "idx", ["a", "b", "c"])
 
     assert deleted == 3
     assert len(calls) == 2
@@ -451,7 +455,7 @@ def test_delete_vectors_batches_keys(monkeypatch):
 def test_delete_repo_dry_run_does_not_delete(monkeypatch):
     """--dry-run 只统计数量，不调用删除接口."""
     monkeypatch.setattr(
-        vector_ingest,
+        vectors,
         "list_vectors",
         lambda config, index, repo=None: [
             {"key": "a"},
@@ -459,31 +463,29 @@ def test_delete_repo_dry_run_does_not_delete(monkeypatch):
         ],
     )
     monkeypatch.setattr(
-        vector_ingest,
+        vectors,
         "delete_vectors",
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("不应删除")),
     )
 
-    assert (
-        vector_ingest.delete_repo(_oss_config(), "idx", "owner/repo", dry_run=True) == 2
-    )
+    assert vectors.delete_repo(_oss_config(), "idx", "owner/repo", dry_run=True) == 2
 
 
 def test_delete_repo_deletes_all_keys(monkeypatch):
     """非 dry-run 时应删除该仓库的全部主键."""
     monkeypatch.setattr(
-        vector_ingest,
+        vectors,
         "list_vectors",
         lambda config, index, repo=None: [{"key": "a"}, {"key": "b"}],
     )
     captured = {}
     monkeypatch.setattr(
-        vector_ingest,
+        vectors,
         "delete_vectors",
         lambda config, index, keys: captured.update(keys=list(keys)) or len(keys),
     )
 
-    deleted = vector_ingest.delete_repo(_oss_config(), "idx", "owner/repo")
+    deleted = vectors.delete_repo(_oss_config(), "idx", "owner/repo")
 
     assert deleted == 2
     assert captured["keys"] == ["a", "b"]
@@ -497,9 +499,9 @@ def test_query_vectors_without_repo_omits_filter(monkeypatch):
         captured["body"] = body
         return {"vectors": []}
 
-    monkeypatch.setattr(vector_ingest, "_oss_vector_request", fake_request)
+    monkeypatch.setattr(oss, "_oss_vector_request", fake_request)
 
-    vector_ingest.query_vectors(_oss_config(), "idx", [0.1], 1)
+    vectors.query_vectors(_oss_config(), "idx", [0.1], 1)
 
     assert "filter" not in captured["body"]
 
@@ -507,24 +509,24 @@ def test_query_vectors_without_repo_omits_filter(monkeypatch):
 @pytest.mark.parametrize("top_k", [0, -1, 501])
 def test_query_vectors_rejects_invalid_top_k(top_k):
     """top_k 超出 1~500 时应给出清理后的错误."""
-    with pytest.raises(vector_ingest.IngestError, match="top_k"):
-        vector_ingest.query_vectors(_oss_config(), "idx", [0.1], top_k)
+    with pytest.raises(errors.IngestError, match="top_k"):
+        vectors.query_vectors(_oss_config(), "idx", [0.1], top_k)
 
 
 def test_run_query_all_repos_passes_no_filter(monkeypatch):
     """--all-repos 模式下 run_query 不应传 repo filter."""
     captured = {}
 
-    monkeypatch.setattr(vector_ingest, "embed_texts", lambda options, texts: [[0.1]])
+    monkeypatch.setattr(embedding, "embed_texts", lambda options, texts: [[0.1]])
 
     def fake_query(config, index, vector, top_k, repo=None):
         captured["repo"] = repo
         return []
 
-    monkeypatch.setattr(vector_ingest, "query_vectors", fake_query)
+    monkeypatch.setattr(vectors, "query_vectors", fake_query)
     options = SimpleNamespace(oss=_oss_config(), repo="owner/repo")
 
-    vector_ingest.run_query(options, "q", 3, all_repos=True)
+    cli.run_query(options, "q", 3, all_repos=True)
 
     assert captured["repo"] is None
 
@@ -539,12 +541,12 @@ def test_main_query_mode_outputs_results(monkeypatch, capsys):
     ):
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(
-        vector_ingest,
+        embedding,
         "embed_texts",
         lambda options, texts: [[0.1, 0.2]],
     )
     monkeypatch.setattr(
-        vector_ingest,
+        vectors,
         "query_vectors",
         lambda config, index, vector, top_k, repo=None: [
             {
@@ -559,7 +561,7 @@ def test_main_query_mode_outputs_results(monkeypatch, capsys):
         ],
     )
 
-    exit_code = vector_ingest.main(
+    exit_code = cli.main(
         [
             "--query",
             "GPG unknown_key 怎么修",
@@ -584,9 +586,7 @@ def test_query_repo_and_all_repos_conflict(monkeypatch, capsys):
     ):
         monkeypatch.setenv(name, value)
 
-    exit_code = vector_ingest.main(
-        ["--query", "x", "--repo", "owner/repo", "--all-repos"]
-    )
+    exit_code = cli.main(["--query", "x", "--repo", "owner/repo", "--all-repos"])
 
     assert exit_code == 2
     assert "不能同时使用" in capsys.readouterr().err
@@ -601,16 +601,16 @@ def test_main_all_repos_query_without_repo(monkeypatch, capsys):
         ("OSS_VECTOR_ACCOUNT_ID", "123"),
     ):
         monkeypatch.setenv(name, value)
-    monkeypatch.setattr(vector_ingest, "embed_texts", lambda options, texts: [[0.1]])
+    monkeypatch.setattr(embedding, "embed_texts", lambda options, texts: [[0.1]])
     monkeypatch.setattr(
-        vector_ingest,
+        vectors,
         "query_vectors",
         lambda config, index, vector, top_k, repo=None: [
             {"key": "k1", "distance": 0.1, "metadata": {}}
         ],
     )
 
-    exit_code = vector_ingest.main(["--query", "x", "--all-repos"])
+    exit_code = cli.main(["--query", "x", "--all-repos"])
 
     assert exit_code == 0
     assert "k1" in capsys.readouterr().out
@@ -618,16 +618,16 @@ def test_main_all_repos_query_without_repo(monkeypatch, capsys):
 
 def test_query_mode_rejects_inputs_and_dry_run(capsys):
     """--query 与输入文件/--dry-run 互斥，参数错误应返回 2."""
-    assert vector_ingest.main(["--query", "x", "a.md"]) == 2
+    assert cli.main(["--query", "x", "a.md"]) == 2
     assert "不能同时使用" in capsys.readouterr().err
 
-    assert vector_ingest.main(["--query", "x", "--dry-run"]) == 2
+    assert cli.main(["--query", "x", "--dry-run"]) == 2
     assert "不支持 --dry-run" in capsys.readouterr().err
 
 
 def test_main_without_inputs_returns_error(capsys):
     """既没有输入文件也没有 --query 时应给出明确错误."""
-    assert vector_ingest.main([]) == 2
+    assert cli.main([]) == 2
     assert "请提供输入文件" in capsys.readouterr().err
 
 
@@ -640,18 +640,19 @@ def _set_oss_env(monkeypatch):
     ):
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    monkeypatch.delenv("ALIBABA_CLOUD_ACCOUNT_ID", raising=False)
 
 
 def test_main_list_repos_does_not_require_dashscope(monkeypatch, capsys):
     """--list-repos 只读 OSS，不应强制要求 DASHSCOPE_API_KEY."""
     _set_oss_env(monkeypatch)
     monkeypatch.setattr(
-        vector_ingest,
+        vectors,
         "list_repo_counts",
         lambda config, index: {"b/repo": 2, "a/repo": 1},
     )
 
-    exit_code = vector_ingest.main(["--list-repos"])
+    exit_code = cli.main(["--list-repos"])
 
     captured = capsys.readouterr()
     assert exit_code == 0
@@ -663,36 +664,281 @@ def test_main_list_repos_json(monkeypatch, capsys):
     """--list-repos --json 应输出机器可读映射."""
     _set_oss_env(monkeypatch)
     monkeypatch.setattr(
-        vector_ingest, "list_repo_counts", lambda config, index: {"a/repo": 3}
+        vectors, "list_repo_counts", lambda config, index: {"a/repo": 3}
     )
 
-    assert vector_ingest.main(["--list-repos", "--json"]) == 0
+    assert cli.main(["--list-repos", "--json"]) == 0
 
     assert json.loads(capsys.readouterr().out) == {"a/repo": 3}
 
 
 def test_main_delete_requires_repo(capsys):
     """--delete 必须显式指定仓库，避免误删全库."""
-    assert vector_ingest.main(["--delete"]) == 2
+    assert cli.main(["--delete"]) == 2
     assert "必须显式指定 --repo" in capsys.readouterr().err
 
 
 def test_main_delete_dry_run(monkeypatch, capsys):
     """--delete --dry-run 只统计，不真正删除."""
     _set_oss_env(monkeypatch)
-    monkeypatch.setattr(vector_ingest, "delete_repo", lambda *args, **kwargs: 5)
+    monkeypatch.setattr(vectors, "delete_repo", lambda *args, **kwargs: 5)
 
-    assert vector_ingest.main(["--delete", "--repo", "owner/repo", "--dry-run"]) == 0
+    assert cli.main(["--delete", "--repo", "owner/repo", "--dry-run"]) == 0
     assert "将删除 5 条" in capsys.readouterr().err
 
 
 def test_main_list_repos_rejects_inputs(capsys):
     """--list-repos 不应与输入文件混用."""
-    assert vector_ingest.main(["--list-repos", "a.md"]) == 2
+    assert cli.main(["--list-repos", "a.md"]) == 2
     assert "不能与其它操作或输入混用" in capsys.readouterr().err
 
 
 def test_main_delete_rejects_all_repos(capsys):
     """--delete 不允许搭配 --all-repos."""
-    assert vector_ingest.main(["--delete", "--repo", "owner/repo", "--all-repos"]) == 2
+    assert cli.main(["--delete", "--repo", "owner/repo", "--all-repos"]) == 2
     assert "只能与 --repo" in capsys.readouterr().err
+
+
+def _ingest_options(**overrides):
+    """构造预检/写入所需的最小 IngestOptions."""
+    values = {
+        "oss": _oss_config(index="idx"),
+        "dashscope_api_key": "dk",
+        "repo": "owner/repo",
+        "dimension": 1024,
+        "quiet": True,
+    }
+    values.update(overrides)
+    return models.IngestOptions(**values)
+
+
+def test_get_vector_index_builds_expected_payload(monkeypatch):
+    """GetVectorIndex 使用裸查询串与 indexName 请求体."""
+    captured = {}
+
+    def fake_request(config, operation, body):
+        captured.update(operation=operation, body=body)
+        return {"indexName": "idx", "dimension": 1024, "status": "enable"}
+
+    monkeypatch.setattr(oss, "_oss_vector_request", fake_request)
+
+    info = vectors.get_vector_index(_oss_config(), "idx")
+
+    assert captured == {"operation": "getVectorIndex", "body": {"indexName": "idx"}}
+    assert info["dimension"] == 1024
+
+
+def test_precheck_index_accepts_matching_config(monkeypatch):
+    """维度与状态都匹配时预检通过，并返回索引信息."""
+    monkeypatch.setattr(
+        vectors,
+        "get_vector_index",
+        lambda config, index: {"dimension": 1024, "status": "enable"},
+    )
+
+    info = ingest.precheck_index(_ingest_options())
+
+    assert info == {"dimension": 1024, "status": "enable"}
+
+
+def test_precheck_index_unwraps_index_container(monkeypatch):
+    """兼容文档中的 index 容器结构."""
+    monkeypatch.setattr(
+        vectors,
+        "get_vector_index",
+        lambda config, index: {"index": {"dimension": "1024", "status": "enable"}},
+    )
+
+    info = ingest.precheck_index(_ingest_options())
+
+    assert info == {"dimension": "1024", "status": "enable"}
+
+
+def test_precheck_index_rejects_dimension_mismatch(monkeypatch):
+    """索引维度与 --dimension 不一致时必须在嵌入前失败."""
+    monkeypatch.setattr(
+        vectors,
+        "get_vector_index",
+        lambda config, index: {"dimension": 1536, "status": "enable"},
+    )
+
+    with pytest.raises(errors.IngestError, match="维度"):
+        ingest.precheck_index(_ingest_options())
+
+
+def test_precheck_index_rejects_non_enable_status(monkeypatch):
+    """索引仍在 creating/deleting 时不能写入."""
+    monkeypatch.setattr(
+        vectors,
+        "get_vector_index",
+        lambda config, index: {"dimension": 1024, "status": "creating"},
+    )
+
+    with pytest.raises(errors.IngestError, match="enable"):
+        ingest.precheck_index(_ingest_options())
+
+
+def test_precheck_index_missing_index_is_fatal(monkeypatch):
+    """索引不存在（404）时必须给出创建索引的提示."""
+
+    def fake_request(config, index):
+        raise errors.OssHttpError(404, '{"Code":"NoSuchVectorIndex"}')
+
+    monkeypatch.setattr(vectors, "get_vector_index", fake_request)
+
+    with pytest.raises(errors.IngestError, match="不存在"):
+        ingest.precheck_index(_ingest_options())
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        errors.OssHttpError(403, '{"Code":"AccessDenied"}'),
+        errors.IngestError("网络错误: timed out"),
+    ],
+)
+def test_precheck_index_permission_or_network_only_warns(monkeypatch, capsys, error):
+    """权限不足或网络异常只告警，不阻断只有数据面权限的凭证."""
+
+    def fake_request(config, index):
+        raise error
+
+    monkeypatch.setattr(vectors, "get_vector_index", fake_request)
+
+    assert ingest.precheck_index(_ingest_options()) is None
+    assert "跳过预检" in capsys.readouterr().err
+
+
+def test_run_ingest_prechecks_before_embedding(monkeypatch, tmp_path):
+    """写入前先预检索引，再消耗嵌入额度."""
+    path = tmp_path / "note.md"
+    path.write_text("正文内容。", encoding="utf-8")
+    order = []
+
+    def fake_precheck(options):
+        order.append("precheck")
+
+    def fake_embed(options, texts):
+        order.append("embed")
+        return [[0.0] * options.dimension for _ in texts]
+
+    def fake_put(config, index, vectors):
+        order.append("put")
+
+    monkeypatch.setattr(ingest, "precheck_index", fake_precheck)
+    monkeypatch.setattr(embedding, "embed_texts", fake_embed)
+    monkeypatch.setattr(vectors, "put_vectors", fake_put)
+
+    chunk_count, written = ingest.run_ingest([str(path)], _ingest_options())
+
+    assert order == ["precheck", "embed", "put"]
+    assert (chunk_count, written) == (1, 1)
+
+
+def test_run_ingest_dry_run_skips_precheck(monkeypatch, tmp_path, capsys):
+    """dry-run 不调用任何 API，包括索引预检."""
+    path = tmp_path / "note.md"
+    path.write_text("正文内容。", encoding="utf-8")
+
+    def fail(options):
+        raise AssertionError("dry-run 不应触发预检")
+
+    monkeypatch.setattr(ingest, "precheck_index", fail)
+
+    assert ingest.run_ingest([str(path)], _ingest_options(dry_run=True)) == (
+        1,
+        0,
+    )
+
+
+def test_main_index_info_prints_human_readable(monkeypatch, capsys):
+    """--index-info 输出关键索引字段，且不要求 DASHSCOPE_API_KEY."""
+    _set_oss_env(monkeypatch)
+    monkeypatch.setattr(
+        vectors,
+        "get_vector_index",
+        lambda config, index: {
+            "indexName": "cnbknowledge",
+            "mode": "standard",
+            "dataType": "float32",
+            "dimension": 1024,
+            "distanceMetric": "cosine",
+            "status": "enable",
+            "metadata": {"nonFilterableMetadataKeys": []},
+        },
+    )
+
+    assert cli.main(["--index-info"]) == 0
+
+    out = capsys.readouterr().out
+    assert "indexName: cnbknowledge" in out
+    assert "dimension: 1024" in out
+    assert "status: enable" in out
+
+
+def test_main_index_info_json(monkeypatch, capsys):
+    """--index-info --json 输出机器可读配置."""
+    _set_oss_env(monkeypatch)
+    monkeypatch.setattr(
+        vectors,
+        "get_vector_index",
+        lambda config, index: {
+            "indexName": "cnbknowledge",
+            "dimension": 1024,
+            "status": "enable",
+        },
+    )
+
+    assert cli.main(["--index-info", "--json"]) == 0
+
+    assert json.loads(capsys.readouterr().out)["dimension"] == 1024
+
+
+def test_main_index_info_rejects_mixed_modes(capsys):
+    """--index-info 不能与输入文件或 --dry-run 混用."""
+    assert cli.main(["--index-info", "a.md"]) == 2
+    assert "不能与其它操作或输入混用" in capsys.readouterr().err
+
+    assert cli.main(["--index-info", "--dry-run"]) == 2
+    assert "不支持 --dry-run" in capsys.readouterr().err
+
+
+def test_main_index_info_surfaces_api_error(monkeypatch, capsys):
+    """--index-info 的 API 错误应走统一的 IngestError 出口."""
+    _set_oss_env(monkeypatch)
+
+    def fail(config, index):
+        raise errors.OssHttpError(403, '{"Code":"AccessDenied"}')
+
+    monkeypatch.setattr(vectors, "get_vector_index", fail)
+
+    assert cli.main(["--index-info"]) == 2
+    assert "HTTP 403" in capsys.readouterr().err
+
+
+def test_account_id_falls_back_to_alibaba_cloud_env(monkeypatch):
+    """OSS_VECTOR_ACCOUNT_ID 未设置时回落到 ALIBABA_CLOUD_ACCOUNT_ID."""
+    _set_oss_env(monkeypatch)
+    monkeypatch.delenv("OSS_VECTOR_ACCOUNT_ID", raising=False)
+    monkeypatch.setenv("ALIBABA_CLOUD_ACCOUNT_ID", "456")
+
+    args = cli.build_parser().parse_args(["--list-repos"])
+    options = cli._build_options(args)
+
+    assert options.oss.account_id == "456"
+
+
+def test_account_id_prefers_oss_vector_env(monkeypatch):
+    """两个账号 ID 环境变量同时存在时优先 OSS_VECTOR_ACCOUNT_ID."""
+    _set_oss_env(monkeypatch)
+    monkeypatch.setenv("ALIBABA_CLOUD_ACCOUNT_ID", "456")
+
+    args = cli.build_parser().parse_args(["--list-repos"])
+    options = cli._build_options(args)
+
+    assert options.oss.account_id == "123"
+
+
+def test_entry_script_delegates_to_cli_main():
+    """入口脚本应直接暴露 cli.main，命令行用法保持不变."""
+    assert vector_ingest.main is cli.main

@@ -9,7 +9,8 @@ description: 读写阿里云 OSS 向量知识库（按仓库隔离）。任务�
 
 本 skill 自包含，可原样复制到 `XMZZUZHI/Astrbot/*` 下的其他仓库：
 
-- `scripts/vector_ingest.py`：唯一读写工具（纯标准库，自实现百炼 embedding 与 OSS V4 签名）
+- `scripts/vector_ingest.py`：唯一入口（纯标准库，自实现百炼 embedding 与 OSS V4 签名）
+- `scripts/vector_knowledge/`：按职责拆分的实现包（V4 签名与传输、向量 API、嵌入、切片、写入编排、CLI）
 - `references/usage.md`：完整参数、批量导入、审计清理与故障排查
 
 ## 连接信息
@@ -47,6 +48,9 @@ python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
 python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
   --all-repos --query "<关键词>" --top-k 5
 
+# 查看索引配置与状态（只读，写入前也会自动预检）
+python .claude/skills/vector-knowledge/scripts/vector_ingest.py --index-info
+
 # 仓库级审计 / 清理
 python .claude/skills/vector-knowledge/scripts/vector_ingest.py --list-repos
 python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
@@ -55,7 +59,7 @@ python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
   --delete --repo "<仓库标识>"
 ```
 
-环境变量：`DASHSCOPE_API_KEY`、`ALIBABA_CLOUD_ACCESS_KEY_ID`、`ALIBABA_CLOUD_ACCESS_KEY_SECRET`、`OSS_VECTOR_ACCOUNT_ID`。
+环境变量：`DASHSCOPE_API_KEY`、`ALIBABA_CLOUD_ACCESS_KEY_ID`、`ALIBABA_CLOUD_ACCESS_KEY_SECRET`、`OSS_VECTOR_ACCOUNT_ID`（缺省回落到 `ALIBABA_CLOUD_ACCOUNT_ID`）。
 
 ## 纪律
 
@@ -65,4 +69,5 @@ python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
 4. 写入后索引有约数十秒延迟，刚写入的内容可能暂时检索不到。
 5. 知识库是增强能力：调用失败只告警，不阻断主任务。
 6. 仓库级清理使用 `--delete --repo`，删除前必须先跑 `--dry-run` 核对数量。
-7. 详细参数、批量导入与故障排查见 `references/usage.md`。
+7. 向量桶不存正文，embedding 不可逆。需要「检索即得原文」时，在 JSONL 的 `metadata.text` 里带上原文（单条 metadata 有 2048 字节上限，中文约 600 字以内）；没有 `text` 的条目按 `source` 回源仓库取，或用相同切分参数重切片。
+8. 详细参数、批量导入与故障排查见 `references/usage.md`。
