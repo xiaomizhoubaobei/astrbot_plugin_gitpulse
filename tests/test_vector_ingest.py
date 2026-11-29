@@ -1,4 +1,4 @@
-"""Tests for scripts/vector_ingest.py（OSS 向量导入脚本）."""
+"""Tests for the vector_ingest.py tool bundled with the vector-knowledge skill."""
 
 import importlib.util
 import json
@@ -10,7 +10,14 @@ from types import SimpleNamespace
 
 import pytest
 
-_SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "vector_ingest.py"
+_SCRIPT_PATH = (
+    Path(__file__).resolve().parents[1]
+    / ".claude"
+    / "skills"
+    / "vector-knowledge"
+    / "scripts"
+    / "vector_ingest.py"
+)
 _SPEC = importlib.util.spec_from_file_location("vector_ingest", _SCRIPT_PATH)
 assert _SPEC is not None and _SPEC.loader is not None
 vector_ingest = importlib.util.module_from_spec(_SPEC)
