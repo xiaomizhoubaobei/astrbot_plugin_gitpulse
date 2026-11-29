@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import Iterator, Sequence
 from typing import Any
@@ -30,6 +31,49 @@ def _chunk_batches(chunks: Sequence[Chunk], size: int) -> Iterator[Sequence[Chun
 def _warn(message: str) -> None:
     """向 stderr 输出非阻断告警."""
     print(f"[warn] {message}", file=sys.stderr)
+
+
+def _metadata_size(chunk: Chunk) -> int:
+    """返回 metadata 按请求体紧凑序列化后的 UTF-8 字节数."""
+    serialized = json.dumps(chunk.metadata, ensure_ascii=False, separators=(",", ":"))
+    return len(serialized.encode("utf-8"))
+
+
+def _validate_chunks(chunks: Sequence[Chunk]) -> None:
+    """校验 ``PutVectors`` 的本地可判定约束，在嵌入前失败以避免浪费额度.
+
+    服务端对 key 长度、同批次重复 key 与可过滤 metadata 大小都有硬限制；
+    这些都只依赖切片结果，可以提前检查。索引若配置了不可过滤字段，
+    这里的 2KB 口径会比服务端更严格，属于有意为之的保守校验。
+    """
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    for chunk in chunks:
+        if not 1 <= len(chunk.key) <= vectors.MAX_VECTOR_KEY_LENGTH:
+            raise IngestError(
+                f"主键长度 {len(chunk.key)} 超出 1~"
+                f"{vectors.MAX_VECTOR_KEY_LENGTH} 字符: {chunk.key[:80]}"
+            )
+        if chunk.key in seen:
+            if chunk.key not in duplicates:
+                duplicates.append(chunk.key)
+        seen.add(chunk.key)
+
+        size = _metadata_size(chunk)
+        if size > vectors.MAX_FILTERABLE_METADATA_BYTES:
+            raise IngestError(
+                f"主键 {chunk.key} 的 metadata 序列化为 {size} 字节，超过可过滤 "
+                f"metadata 上限 {vectors.MAX_FILTERABLE_METADATA_BYTES} 字节；"
+                "请缩短 text 或拆分条目"
+            )
+
+    if duplicates:
+        preview = ", ".join(duplicates[:5])
+        suffix = f" 等 {len(duplicates)} 个" if len(duplicates) > 5 else ""
+        raise IngestError(
+            "本次导入存在重复主键（同批次重复会导致整批写入失败）: "
+            f"{preview}{suffix}"
+        )
 
 
 def precheck_index(options: IngestOptions) -> dict[str, Any] | None:
@@ -78,6 +122,7 @@ def run_ingest(inputs: Sequence[str], options: IngestOptions) -> tuple[int, int]
     chunks = list(iter_chunks(inputs, options))
     if not chunks:
         raise IngestError("没有找到可写入的文本内容")
+    _validate_chunks(chunks)
     if options.dry_run:
         for chunk in chunks:
             print(

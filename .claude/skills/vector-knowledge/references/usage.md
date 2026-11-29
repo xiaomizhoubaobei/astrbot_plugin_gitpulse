@@ -167,8 +167,9 @@ python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
 检索结果里的 `metadata.text` 是唯一的原文来源：
 
 - 写入时在 JSONL 的 `metadata.text` 里带原文，`--query --json` 就能直接拿到；
-- 单条 metadata 上限为 **2048 字节**（服务端 `VectorIndexParameterInvalid`），
-  中文按 UTF-8 约 3 字节/字，正文建议控制在 600 字以内；
+- 可过滤 metadata 上限为 **2KB**（服务端 `VectorIndexParameterInvalid`）；
+  当前索引未配置不可过滤字段，`text` 也计入可过滤部分，中文按 UTF-8 约 3 字节/字，
+  正文建议控制在 600 字以内；脚本会在嵌入前按 2KB 保守校验；
 - 已有条目没有 `text` 时，用**相同 `key`** 重新导入一份带 `metadata.text` 的 JSONL 即可覆盖补全，
   不会产生重复条目（`--kind` 会被记录里的 `metadata.kind` 覆盖）；
 - 没有 `text` 且 `source` 指向仓库文件时，回到源仓库读文件，或用**相同**
@@ -187,6 +188,8 @@ python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
 - 单次 `PutVectors` 最多 500 条向量；
 - 单次 `QueryVectors` 的 `--top-k` 范围为 1~500；
 - `text-embedding-v4` 的 `dimension` 必须与索引维度一致（默认 1024）；
-- 单条向量的 metadata 序列化后不超过 **2048 字节**，超限时 `PutVectors` 返回
-  `VectorIndexParameterInvalid`，整批写入失败；
+- 单条向量的 `key` 为 1~1024 字符；同一次导入内 `key` 不得重复，否则同一批次
+  会整批写入失败；
+- 可过滤 metadata 不超过 **2KB**（总 metadata 上限 200KB，但当前索引未配置
+  不可过滤字段，全部计入）；脚本在嵌入前按 2KB 保守校验；
 - 网络失败、429/5xx 会按指数退避重试，其余错误直接退出并打印响应体。

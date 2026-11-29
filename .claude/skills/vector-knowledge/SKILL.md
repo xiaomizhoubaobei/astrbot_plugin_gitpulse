@@ -69,5 +69,5 @@ python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
 4. 写入后索引有约数十秒延迟，刚写入的内容可能暂时检索不到。
 5. 知识库是增强能力：调用失败只告警，不阻断主任务。
 6. 仓库级清理使用 `--delete --repo`，删除前必须先跑 `--dry-run` 核对数量。
-7. 向量桶不存正文，embedding 不可逆。需要「检索即得原文」时，在 JSONL 的 `metadata.text` 里带上原文（单条 metadata 有 2048 字节上限，中文约 600 字以内）；没有 `text` 的条目按 `source` 回源仓库取，或用相同切分参数重切片。
+7. 向量桶不存正文，embedding 不可逆。需要「检索即得原文」时，在 JSONL 的 `metadata.text` 里带上原文（可过滤 metadata 有 2KB 上限，当前索引全部计入，中文约 600 字以内）；没有 `text` 的条目按 `source` 回源仓库取，或用相同切分参数重切片。
 8. 详细参数、批量导入与故障排查见 `references/usage.md`。

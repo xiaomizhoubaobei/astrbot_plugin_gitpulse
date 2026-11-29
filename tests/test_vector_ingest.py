@@ -851,6 +851,58 @@ def test_run_ingest_dry_run_skips_precheck(monkeypatch, tmp_path, capsys):
     )
 
 
+def test_validate_chunks_rejects_oversized_key():
+    """PutVectors 的 key 上限是 1024 字符."""
+    chunk = models.Chunk(key="k" * 1025, text="正文", metadata={})
+
+    with pytest.raises(errors.IngestError, match="主键长度"):
+        ingest._validate_chunks([chunk])
+
+
+def test_validate_chunks_rejects_duplicate_keys():
+    """同一次导入内重复主键会导致整批写入失败."""
+    chunks = [
+        models.Chunk(key="dup", text="a", metadata={}),
+        models.Chunk(key="dup", text="b", metadata={}),
+    ]
+
+    with pytest.raises(errors.IngestError, match="重复主键"):
+        ingest._validate_chunks(chunks)
+
+
+def test_validate_chunks_rejects_oversized_metadata():
+    """可过滤 metadata 超过 2KB 时在嵌入前失败."""
+    chunk = models.Chunk(key="big", text="正文", metadata={"text": "中" * 700})
+
+    with pytest.raises(errors.IngestError, match="metadata"):
+        ingest._validate_chunks([chunk])
+
+
+def test_validate_chunks_accepts_boundary_metadata():
+    """未超过 2KB 的 metadata 正常通过."""
+    chunk = models.Chunk(key="ok", text="正文", metadata={"text": "中" * 600})
+
+    ingest._validate_chunks([chunk])
+
+
+def test_run_ingest_validates_before_precheck(monkeypatch, tmp_path):
+    """本地校验失败时不触发预检与嵌入."""
+    path = tmp_path / "duplicate.jsonl"
+    path.write_text(
+        '{"key": "dup", "text": "a"}\n{"key": "dup", "text": "b"}\n',
+        encoding="utf-8",
+    )
+
+    def fail(*args, **kwargs):
+        raise AssertionError("校验失败后不应调用任何 API")
+
+    monkeypatch.setattr(ingest, "precheck_index", fail)
+    monkeypatch.setattr(embedding, "embed_texts", fail)
+
+    with pytest.raises(errors.IngestError, match="重复主键"):
+        ingest.run_ingest([str(path)], _ingest_options())
+
+
 def test_main_index_info_prints_human_readable(monkeypatch, capsys):
     """--index-info 输出关键索引字段，且不要求 DASHSCOPE_API_KEY."""
     _set_oss_env(monkeypatch)
