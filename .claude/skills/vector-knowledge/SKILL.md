@@ -55,6 +55,10 @@ python .claude/skills/vector-knowledge/scripts/vector_ingest.py --index-info
 python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
   --show-vectors "<key>" [--with-data] [--json]
 
+# 按仓库列出全部条目（只读）
+python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
+  --list-vectors --repo "<仓库标识>" [--with-text] [--json]
+
 # 仓库级审计 / 清理
 python .claude/skills/vector-knowledge/scripts/vector_ingest.py --list-repos
 python .claude/skills/vector-knowledge/scripts/vector_ingest.py \

@@ -1091,3 +1091,83 @@ def test_main_show_vectors_rejects_mixed_modes(monkeypatch, capsys):
 
     assert cli.main(["--with-data", "a.md"]) == 2
     assert "--with-data" in capsys.readouterr().err
+
+
+def test_main_list_vectors_outputs_entries(monkeypatch, capsys):
+    """--list-vectors 按仓库输出 key 与元数据，且不要求百炼 Key."""
+    _set_oss_env(monkeypatch)
+    monkeypatch.setattr(
+        vectors,
+        "list_vectors",
+        lambda config, index, repo=None: [
+            {
+                "key": "k2",
+                "metadata": {"source": "b.md", "title": "第二条", "chunk": 1},
+            },
+            {
+                "key": "k1",
+                "metadata": {"source": "a.md", "title": "第一条", "chunk": 0},
+            },
+        ],
+    )
+
+    assert cli.main(["--list-vectors", "--repo", "owner/repo"]) == 0
+
+    out = capsys.readouterr().out
+    assert "第一条" in out and "第二条" in out
+    assert out.index("k1") < out.index("k2")
+
+
+def test_main_list_vectors_with_text(monkeypatch, capsys):
+    """--with-text 才输出 metadata.text."""
+    _set_oss_env(monkeypatch)
+    monkeypatch.setattr(
+        vectors,
+        "list_vectors",
+        lambda config, index, repo=None: [
+            {"key": "k", "metadata": {"title": "标题", "text": "原文"}}
+        ],
+    )
+
+    assert cli.main(["--list-vectors", "--repo", "owner/repo"]) == 0
+    assert "原文" not in capsys.readouterr().out
+
+    assert cli.main(["--list-vectors", "--repo", "owner/repo", "--with-text"]) == 0
+    assert "原文" in capsys.readouterr().out
+
+
+def test_main_list_vectors_json(monkeypatch, capsys):
+    """--list-vectors --json 输出原始向量列表."""
+    _set_oss_env(monkeypatch)
+    monkeypatch.setattr(
+        vectors,
+        "list_vectors",
+        lambda config, index, repo=None: [{"key": "k", "metadata": {"title": "标题"}}],
+    )
+
+    assert cli.main(["--list-vectors", "--repo", "owner/repo", "--json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload[0]["key"] == "k"
+
+
+def test_main_list_vectors_requires_repo(monkeypatch, capsys):
+    """--list-vectors 必须显式指定 --repo."""
+    _set_oss_env(monkeypatch)
+
+    assert cli.main(["--list-vectors"]) == 2
+    assert "必须显式指定 --repo" in capsys.readouterr().err
+
+
+def test_main_list_vectors_rejects_mixed_modes(monkeypatch, capsys):
+    """--list-vectors 与其它模式互斥；--with-text 不能单独使用."""
+    _set_oss_env(monkeypatch)
+
+    assert cli.main(["--list-vectors", "--repo", "owner/repo", "--query", "x"]) == 2
+    assert "不能与其它操作" in capsys.readouterr().err
+
+    assert cli.main(["--list-vectors", "--repo", "owner/repo", "a.md"]) == 2
+    assert "不能与其它操作" in capsys.readouterr().err
+
+    assert cli.main(["--with-text", "a.md"]) == 2
+    assert "--with-text" in capsys.readouterr().err

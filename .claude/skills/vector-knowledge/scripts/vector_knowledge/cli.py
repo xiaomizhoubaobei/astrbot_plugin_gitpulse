@@ -43,13 +43,30 @@ def _build_options(args: argparse.Namespace) -> IngestOptions:
     )
 
     list_mode = bool(getattr(args, "list_repos", False))
+    list_vectors_mode = bool(getattr(args, "list_vectors", False))
     delete_mode = bool(getattr(args, "delete", False))
     index_info_mode = bool(getattr(args, "index_info", False))
     show_mode = bool(getattr(args, "show_vectors", None))
     if args.with_data and not show_mode:
         raise IngestError("--with-data 只能与 --show-vectors 搭配使用")
+    if args.with_text and not list_vectors_mode:
+        raise IngestError("--with-text 只能与 --list-vectors 搭配使用")
+    if list_vectors_mode and (
+        list_mode
+        or delete_mode
+        or index_info_mode
+        or show_mode
+        or args.query
+        or args.all_repos
+        or args.inputs
+        or args.dry_run
+    ):
+        raise IngestError("--list-vectors 不能与其它操作、输入或 --dry-run 混用")
+    if list_vectors_mode and not args.repo:
+        raise IngestError("--list-vectors 必须显式指定 --repo")
     if show_mode and (
         list_mode
+        or list_vectors_mode
         or delete_mode
         or index_info_mode
         or args.query
@@ -82,10 +99,21 @@ def _build_options(args: argparse.Namespace) -> IngestOptions:
         raise IngestError("--index-info 不支持 --dry-run")
 
     needs_oss = (
-        list_mode or delete_mode or index_info_mode or show_mode or not args.dry_run
+        list_mode
+        or list_vectors_mode
+        or delete_mode
+        or index_info_mode
+        or show_mode
+        or not args.dry_run
     )
     needs_dashscope = (
-        not (list_mode or delete_mode or index_info_mode or show_mode)
+        not (
+            list_mode
+            or list_vectors_mode
+            or delete_mode
+            or index_info_mode
+            or show_mode
+        )
         and not args.dry_run
     )
     if needs_oss:
@@ -128,7 +156,7 @@ def _build_options(args: argparse.Namespace) -> IngestOptions:
     repo: str | None
     if list_mode or index_info_mode or show_mode:
         repo = ""
-    elif delete_mode:
+    elif delete_mode or list_vectors_mode:
         repo = chunking.normalize_repo(args.repo)
         if not repo:
             raise IngestError(f"--repo 非法: {args.repo!r}")
@@ -201,6 +229,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--list-repos",
         action="store_true",
         help="列出各仓库的向量数量（仓库级审计）",
+    )
+    parser.add_argument(
+        "--list-vectors",
+        action="store_true",
+        help="按 --repo 列出该仓库的全部向量主键与元数据（只读）",
+    )
+    parser.add_argument(
+        "--with-text",
+        action="store_true",
+        help="与 --list-vectors 搭配，输出 metadata.text",
     )
     parser.add_argument(
         "--index-info",
@@ -348,6 +386,46 @@ def run_query(
     return len(results)
 
 
+def _vector_sort_key(item: dict[str, Any]) -> tuple[str, int, str]:
+    """按 source / chunk / key 排序，便于人工比对."""
+    metadata = item.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = {}
+    chunk = metadata.get("chunk")
+    return (
+        str(metadata.get("source", "")),
+        chunk if isinstance(chunk, int) else 0,
+        str(item.get("key", "")),
+    )
+
+
+def run_list_vectors(
+    options: IngestOptions,
+    repo: str,
+    with_text: bool = False,
+    as_json: bool = False,
+) -> int:
+    """列出指定仓库的全部向量，返回条目数."""
+    results = vectors.list_vectors(options.oss, options.oss.index, repo=repo)
+    results.sort(key=_vector_sort_key)
+
+    if as_json:
+        print(json.dumps(results, ensure_ascii=False, indent=2))
+        return len(results)
+
+    for index, item in enumerate(results, start=1):
+        print(f"{index}. {item.get('key', '')}")
+        metadata = item.get("metadata")
+        if not isinstance(metadata, dict):
+            continue
+        for field_name in ("title", "source", "kind", "chunk"):
+            if field_name in metadata:
+                print(f"   {field_name}: {metadata[field_name]}")
+        if with_text and "text" in metadata:
+            print(f"   text: {metadata['text']}")
+    return len(results)
+
+
 def run_show_vectors(
     options: IngestOptions,
     keys: Sequence[str],
@@ -428,6 +506,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             not (
                 args.query
                 or args.list_repos
+                or args.list_vectors
                 or args.delete
                 or args.index_info
                 or args.show_vectors is not None
@@ -436,7 +515,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ):
             raise IngestError(
                 "请提供输入文件，或使用 --query / --list-repos / "
-                "--index-info / --show-vectors / --delete"
+                "--list-vectors / --index-info / --show-vectors / --delete"
             )
 
         options = _build_options(args)
@@ -448,6 +527,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.show_vectors is not None:
             run_show_vectors(options, args.show_vectors, args.with_data, args.json)
+            return 0
+
+        if args.list_vectors:
+            run_list_vectors(options, options.repo, args.with_text, args.json)
             return 0
 
         if args.list_repos:

@@ -100,6 +100,28 @@ python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
 - 只读模式只需要 OSS 凭证，不要求 `DASHSCOPE_API_KEY`；
 - 与写入、`--query`、`--index-info`、`--list-repos`、`--delete` 互斥，也不接受 `--repo`。
 
+## 按仓库列出条目
+
+```bash
+# 列出某仓库的全部向量（key / title / source / kind / chunk）
+python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
+  --list-vectors --repo <仓库标识>
+
+# 同时输出 metadata.text（检索即得的原文）
+python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
+  --list-vectors --repo <仓库标识> --with-text
+
+# 机器可读输出（原始 vectors 数组，包含 metadata）
+python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
+  --list-vectors --repo <仓库标识> --json
+```
+
+- 只读，只需要 OSS 凭证，不要求 `DASHSCOPE_API_KEY`；
+- `--repo` 必填，避免无意拉取全组织条目；
+- 按 `source` / `chunk` / `key` 排序，便于逐条比对与查找遗漏；
+- `--json` 输出原始 vectors（metadata 含 `text`）；`--with-text` 只影响人类可读输出；
+- 与 `--list-repos`、`--delete`、`--query`、`--index-info`、`--show-vectors` 及写入模式互斥。
+
 ## 仓库隔离
 
 每个仓库的知识通过 `repo` metadata 隔离，检索时由服务端过滤，不会召回其他仓库的内容：
