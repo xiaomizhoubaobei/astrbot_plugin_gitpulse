@@ -10,6 +10,7 @@ from .errors import IngestError
 from .models import OssConfig
 
 MAX_VECTOR_BATCH_SIZE = 500
+MAX_GET_VECTORS_BATCH = 100
 MAX_VECTOR_KEY_LENGTH = 1024
 MAX_FILTERABLE_METADATA_BYTES = 2048
 MAX_TOP_K = 500
@@ -26,6 +27,45 @@ def index_container(response: dict[str, Any]) -> dict[str, Any]:
     """兼容文档中的 ``index`` 容器与接口实际返回的扁平结构."""
     container = response.get("index")
     return container if isinstance(container, dict) else response
+
+
+def get_vectors(
+    config: OssConfig,
+    index: str,
+    keys: Sequence[str],
+    *,
+    return_data: bool = False,
+    return_metadata: bool = True,
+) -> list[dict[str, Any]]:
+    """调用 ``GetVectors`` 按主键精确读取向量（每批最多 100 个 key）.
+
+    ``GetVectors`` 对不存在的 key 静默省略，调用方需要自行比对请求与返回。
+    """
+    unique_keys = list(dict.fromkeys(key for key in keys if key))
+    if not unique_keys:
+        raise IngestError("至少需要一个向量主键")
+    for key in unique_keys:
+        if not 1 <= len(key) <= MAX_VECTOR_KEY_LENGTH:
+            raise IngestError(
+                f"主键长度 {len(key)} 超出 1~{MAX_VECTOR_KEY_LENGTH} 字符: "
+                f"{key[:80]}"
+            )
+
+    results: list[dict[str, Any]] = []
+    for start in range(0, len(unique_keys), MAX_GET_VECTORS_BATCH):
+        batch = unique_keys[start : start + MAX_GET_VECTORS_BATCH]
+        body: dict[str, Any] = {
+            "indexName": index,
+            "keys": batch,
+            "returnData": return_data,
+            "returnMetadata": return_metadata,
+        }
+        response = oss._oss_vector_request(config, "getVectors", body)
+        page = response.get("vectors", [])
+        if not isinstance(page, list):
+            raise IngestError("GetVectors 响应缺少 vectors 列表")
+        results.extend(page)
+    return results
 
 
 def put_vectors(

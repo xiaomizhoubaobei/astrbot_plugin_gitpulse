@@ -994,3 +994,100 @@ def test_account_id_prefers_oss_vector_env(monkeypatch):
 def test_entry_script_delegates_to_cli_main():
     """入口脚本应直接暴露 cli.main，命令行用法保持不变."""
     assert vector_ingest.main is cli.main
+
+
+def test_get_vectors_batches_and_sets_flags(monkeypatch):
+    """每批最多 100 个 key，并透传 returnData/returnMetadata."""
+    calls = []
+
+    def fake_request(config, operation, body):
+        calls.append(
+            (
+                operation,
+                list(body["keys"]),
+                body["returnData"],
+                body["returnMetadata"],
+            )
+        )
+        return {"vectors": [{"key": key} for key in body["keys"]]}
+
+    monkeypatch.setattr(oss, "_oss_vector_request", fake_request)
+
+    results = vectors.get_vectors(
+        _oss_config(), "idx", [f"k{index}" for index in range(101)], return_data=True
+    )
+
+    assert len(results) == 101
+    assert [len(call[1]) for call in calls] == [100, 1]
+    assert all(call[0] == "getVectors" for call in calls)
+    assert all(call[2] is True and call[3] is True for call in calls)
+
+
+def test_get_vectors_deduplicates_keys(monkeypatch):
+    """重复 key 只请求一次."""
+    captured = {}
+
+    def fake_request(config, operation, body):
+        captured["keys"] = body["keys"]
+        return {"vectors": []}
+
+    monkeypatch.setattr(oss, "_oss_vector_request", fake_request)
+
+    assert vectors.get_vectors(_oss_config(), "idx", ["k", "k", "j"]) == []
+    assert captured["keys"] == ["k", "j"]
+
+
+def test_get_vectors_rejects_empty_or_oversized_keys():
+    """空 key 列表与超长 key 在发请求前报错."""
+    with pytest.raises(errors.IngestError, match="至少需要"):
+        vectors.get_vectors(_oss_config(), "idx", [])
+    with pytest.raises(errors.IngestError, match="主键长度"):
+        vectors.get_vectors(_oss_config(), "idx", ["k" * 1025])
+
+
+def test_main_show_vectors_reports_missing_and_text(monkeypatch, capsys):
+    """--show-vectors 输出元数据与缺失 key，且不要求百炼 Key."""
+    _set_oss_env(monkeypatch)
+    monkeypatch.setattr(
+        vectors,
+        "get_vectors",
+        lambda *args, **kwargs: [
+            {"key": "a", "metadata": {"title": "标题", "text": "原文"}}
+        ],
+    )
+
+    assert cli.main(["--show-vectors", "a", "b"]) == 0
+
+    out = capsys.readouterr().out
+    assert "原文" in out
+    assert "[missing] b" in out
+
+
+def test_main_show_vectors_json(monkeypatch, capsys):
+    """--show-vectors --json 输出 vectors 与 missing."""
+    _set_oss_env(monkeypatch)
+    monkeypatch.setattr(
+        vectors,
+        "get_vectors",
+        lambda *args, **kwargs: [{"key": "a", "metadata": {"kind": "pitfall"}}],
+    )
+
+    assert cli.main(["--show-vectors", "a", "--json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["missing"] == []
+    assert payload["vectors"][0]["key"] == "a"
+
+
+def test_main_show_vectors_rejects_mixed_modes(monkeypatch, capsys):
+    """--show-vectors 与其它模式互斥；--with-data 不能单独使用."""
+    _set_oss_env(monkeypatch)
+
+    assert cli.main(["--show-vectors", "a", "--query", "x"]) == 2
+    assert "不能与其它操作" in capsys.readouterr().err
+
+    assert cli.main(["--show-vectors", "a", "--repo", "owner/repo"]) == 2
+    assert "不能与其它操作" in capsys.readouterr().err
+
+    assert cli.main(["--with-data", "a.md"]) == 2
+    assert "--with-data" in capsys.readouterr().err

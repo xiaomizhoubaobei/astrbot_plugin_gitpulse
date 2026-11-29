@@ -51,6 +51,10 @@ python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
 # 查看索引配置与状态（只读，写入前也会自动预检）
 python .claude/skills/vector-knowledge/scripts/vector_ingest.py --index-info
 
+# 按主键读取向量与元数据（只读，缺失 key 会列在 missing 中）
+python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
+  --show-vectors "<key>" [--with-data] [--json]
+
 # 仓库级审计 / 清理
 python .claude/skills/vector-knowledge/scripts/vector_ingest.py --list-repos
 python .claude/skills/vector-knowledge/scripts/vector_ingest.py \

@@ -45,6 +45,22 @@ def _build_options(args: argparse.Namespace) -> IngestOptions:
     list_mode = bool(getattr(args, "list_repos", False))
     delete_mode = bool(getattr(args, "delete", False))
     index_info_mode = bool(getattr(args, "index_info", False))
+    show_mode = bool(getattr(args, "show_vectors", None))
+    if args.with_data and not show_mode:
+        raise IngestError("--with-data 只能与 --show-vectors 搭配使用")
+    if show_mode and (
+        list_mode
+        or delete_mode
+        or index_info_mode
+        or args.query
+        or args.repo
+        or args.all_repos
+        or args.inputs
+        or args.dry_run
+    ):
+        raise IngestError(
+            "--show-vectors 不能与其它操作、输入、--repo 或 --dry-run 混用"
+        )
     if list_mode and (
         delete_mode or args.query or args.repo or args.all_repos or args.inputs
     ):
@@ -65,9 +81,12 @@ def _build_options(args: argparse.Namespace) -> IngestOptions:
     if index_info_mode and args.dry_run:
         raise IngestError("--index-info 不支持 --dry-run")
 
-    needs_oss = list_mode or delete_mode or index_info_mode or not args.dry_run
+    needs_oss = (
+        list_mode or delete_mode or index_info_mode or show_mode or not args.dry_run
+    )
     needs_dashscope = (
-        not (list_mode or delete_mode or index_info_mode) and not args.dry_run
+        not (list_mode or delete_mode or index_info_mode or show_mode)
+        and not args.dry_run
     )
     if needs_oss:
         missing = [
@@ -107,7 +126,7 @@ def _build_options(args: argparse.Namespace) -> IngestOptions:
         raise IngestError("retries 不能为负数")
 
     repo: str | None
-    if list_mode or index_info_mode:
+    if list_mode or index_info_mode or show_mode:
         repo = ""
     elif delete_mode:
         repo = chunking.normalize_repo(args.repo)
@@ -187,6 +206,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--index-info",
         action="store_true",
         help="读取并打印向量索引配置与状态（只读，需要 oss:GetVectorIndex）",
+    )
+    parser.add_argument(
+        "--show-vectors",
+        nargs="+",
+        metavar="KEY",
+        help="按主键读取向量与元数据（只读，单批最多 100 个 key）",
+    )
+    parser.add_argument(
+        "--with-data",
+        action="store_true",
+        help="与 --show-vectors 搭配，额外返回向量数据",
     )
     parser.add_argument(
         "--delete",
@@ -318,6 +348,54 @@ def run_query(
     return len(results)
 
 
+def run_show_vectors(
+    options: IngestOptions,
+    keys: Sequence[str],
+    with_data: bool = False,
+    as_json: bool = False,
+) -> int:
+    """按主键读取向量并输出，返回缺失的 key 数量."""
+    results = vectors.get_vectors(
+        options.oss,
+        options.oss.index,
+        keys,
+        return_data=with_data,
+        return_metadata=True,
+    )
+    returned = {item.get("key") for item in results if isinstance(item.get("key"), str)}
+    requested = list(dict.fromkeys(keys))
+    missing = [key for key in requested if key not in returned]
+
+    if as_json:
+        payload = {"vectors": results, "missing": missing}
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return len(missing)
+
+    for item in results:
+        print(item.get("key", ""))
+        metadata = item.get("metadata")
+        if isinstance(metadata, dict):
+            for field_name in (
+                "repo",
+                "source",
+                "title",
+                "kind",
+                "chunk",
+                "tags",
+                "text",
+            ):
+                if field_name in metadata:
+                    print(f"   {field_name}: {metadata[field_name]}")
+        data = item.get("data")
+        if with_data and isinstance(data, dict):
+            float32 = data.get("float32")
+            if isinstance(float32, list):
+                print(f"   data: {len(float32)} floats")
+    for key in missing:
+        print(f"[missing] {key}")
+    return len(missing)
+
+
 def print_index_info(response: dict[str, Any], as_json: bool = False) -> None:
     """输出 ``GetVectorIndex`` 返回的索引配置."""
     info = vectors.index_container(response)
@@ -347,12 +425,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.query and args.dry_run:
             raise IngestError("--query 不支持 --dry-run")
         if (
-            not (args.query or args.list_repos or args.delete or args.index_info)
+            not (
+                args.query
+                or args.list_repos
+                or args.delete
+                or args.index_info
+                or args.show_vectors is not None
+            )
             and not args.inputs
         ):
             raise IngestError(
                 "请提供输入文件，或使用 --query / --list-repos / "
-                "--index-info / --delete"
+                "--index-info / --show-vectors / --delete"
             )
 
         options = _build_options(args)
@@ -360,6 +444,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print_index_info(
                 vectors.get_vector_index(options.oss, options.oss.index), args.json
             )
+            return 0
+
+        if args.show_vectors is not None:
+            run_show_vectors(options, args.show_vectors, args.with_data, args.json)
             return 0
 
         if args.list_repos:

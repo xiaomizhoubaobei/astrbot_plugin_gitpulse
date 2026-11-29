@@ -78,6 +78,28 @@ python .claude/skills/vector-knowledge/scripts/vector_ingest.py --index-info --j
 最后一行是有意设计：只具备数据面权限的凭证不能调用 `GetVectorIndex`，
 但不能因此阻断导入。`--dry-run` 不触发预检，也不调用任何 API。
 
+## 按主键读取向量
+
+```bash
+# 按主键读取元数据（只读，不消耗嵌入额度）
+python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
+  --show-vectors "cnb:<仓库哈希>:<来源哈希>:0000" "cnb:<仓库哈希>:bailian-<id>"
+
+# 同时取回向量数据（1024 维浮点数组很大，默认不返回）
+python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
+  --show-vectors <key> --with-data
+
+# 机器可读输出：{"vectors": [...], "missing": [...]}
+python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
+  --show-vectors <key> --json
+```
+
+- 单批最多 100 个 key，脚本自动分批；
+- **不存在的 key 不会报错，服务端会静默省略**；脚本会把它们列在 `[missing]` / JSON 的
+  `missing` 字段里，调用方不能只看返回条数；
+- 只读模式只需要 OSS 凭证，不要求 `DASHSCOPE_API_KEY`；
+- 与写入、`--query`、`--index-info`、`--list-repos`、`--delete` 互斥，也不接受 `--repo`。
+
 ## 仓库隔离
 
 每个仓库的知识通过 `repo` metadata 隔离，检索时由服务端过滤，不会召回其他仓库的内容：
@@ -187,6 +209,7 @@ python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
 - 单次嵌入请求最多 10 条文本（脚本会分批，超过上限直接报错）；
 - 单次 `PutVectors` 最多 500 条向量；
 - 单次 `QueryVectors` 的 `--top-k` 范围为 1~500；
+- 单次 `GetVectors` 最多 100 个 key（`--show-vectors` 会自动分批）；
 - `text-embedding-v4` 的 `dimension` 必须与索引维度一致（默认 1024）；
 - 单条向量的 `key` 为 1~1024 字符；同一次导入内 `key` 不得重复，否则同一批次
   会整批写入失败；
