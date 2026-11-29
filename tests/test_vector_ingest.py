@@ -1171,3 +1171,65 @@ def test_main_list_vectors_rejects_mixed_modes(monkeypatch, capsys):
 
     assert cli.main(["--with-text", "a.md"]) == 2
     assert "--with-text" in capsys.readouterr().err
+
+
+def test_main_delete_keys_dry_run(monkeypatch, capsys):
+    """--delete-keys --dry-run 只预览去重后的 key，不调用删除 API."""
+    _set_oss_env(monkeypatch)
+
+    def fail(*args, **kwargs):
+        raise AssertionError("dry-run 不应调用删除接口")
+
+    monkeypatch.setattr(vectors, "delete_vectors", fail)
+
+    assert cli.main(["--delete-keys", "k1", "k1", "k2", "--dry-run"]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.out.count("k1") == 1
+    assert "k2" in captured.out
+    assert "将删除 2 条" in captured.err
+
+
+def test_main_delete_keys_calls_api(monkeypatch, capsys):
+    """--delete-keys 去重后提交，并提示不可恢复."""
+    _set_oss_env(monkeypatch)
+    captured = {}
+
+    def fake_delete(config, index, keys):
+        captured["keys"] = list(keys)
+        return len(set(keys))
+
+    monkeypatch.setattr(vectors, "delete_vectors", fake_delete)
+
+    assert cli.main(["--delete-keys", "k1", "k1", "k2"]) == 0
+
+    assert captured["keys"] == ["k1", "k2"]
+    assert "不可恢复" in capsys.readouterr().err
+
+
+def test_main_delete_keys_requires_nonempty_key(monkeypatch, capsys):
+    """全为空字符串时视为没有主键."""
+    _set_oss_env(monkeypatch)
+
+    assert cli.main(["--delete-keys", ""]) == 2
+    assert "至少需要一个向量主键" in capsys.readouterr().err
+
+
+def test_main_delete_keys_rejects_mixed_modes(monkeypatch, capsys):
+    """--delete-keys 不能与其它操作、输入或 --repo 混用."""
+    _set_oss_env(monkeypatch)
+
+    assert cli.main(["--delete-keys", "k", "--repo", "owner/repo"]) == 2
+    assert "不能与其它操作" in capsys.readouterr().err
+
+    assert cli.main(["--delete-keys", "k", "--query", "x"]) == 2
+    assert "不能与其它操作" in capsys.readouterr().err
+
+    assert cli.main(["a.md", "--delete-keys", "k"]) == 2
+    assert "不能与其它操作" in capsys.readouterr().err
+
+
+def test_delete_vectors_rejects_oversized_key():
+    """删除接口同样遵守 key 长度上限."""
+    with pytest.raises(errors.IngestError, match="主键长度"):
+        vectors.delete_vectors(_oss_config(), "idx", ["k" * 1025])

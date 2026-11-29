@@ -59,6 +59,10 @@ python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
 python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
   --list-vectors --repo "<仓库标识>" [--with-text] [--json]
 
+# 按主键删除指定向量（不可恢复，建议先加 --dry-run）
+python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
+  --delete-keys "<key>" ["<key>" ...] [--dry-run]
+
 # 仓库级审计 / 清理
 python .claude/skills/vector-knowledge/scripts/vector_ingest.py --list-repos
 python .claude/skills/vector-knowledge/scripts/vector_ingest.py \

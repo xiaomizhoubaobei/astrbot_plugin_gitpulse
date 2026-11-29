@@ -150,6 +150,26 @@ python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
 > 组织仓库数量已超过 OSS 单桶 100 个索引的上限，因此不要按仓库建索引；
 > 统一使用 metadata 隔离，未来需要物理拆分时可按仓库哈希迁移。
 
+## 按主键删除向量
+
+```bash
+# 预览将删除的 key（不调用 API）
+python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
+  --delete-keys "<key1>" "<key2>" --dry-run
+
+# 确认后删除（不可恢复）
+python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
+  --delete-keys "<key1>" "<key2>"
+```
+
+- 自动去重，按 500 条分批；key 长度 1~1024；
+- 服务端对不存在的 key 静默成功，输出只报告**提交的 key 数**，不代表实际删除了多少；
+- 只需要 OSS 凭证，不要求 `DASHSCOPE_API_KEY`；
+- 与写入、`--query`、`--list-repos`、`--list-vectors`、`--index-info`、
+  `--show-vectors`、`--repo` 互斥；
+- `--delete-keys` 会接收其后的所有位置参数，命令里请把它放在末尾；
+- 删除不可恢复：建议先用 `--list-vectors --repo` 确认 key，再加 `--dry-run` 预览。
+
 ## 仓库审计与清理
 
 ```bash

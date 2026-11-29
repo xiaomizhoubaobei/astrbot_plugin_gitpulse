@@ -165,6 +165,12 @@ def list_repo_counts(config: OssConfig, index: str) -> dict[str, int]:
 def delete_vectors(config: OssConfig, index: str, keys: Sequence[str]) -> int:
     """按主键批量删除向量（单批最多 500 条）."""
     unique_keys = list(dict.fromkeys(key for key in keys if key))
+    for key in unique_keys:
+        if not 1 <= len(key) <= MAX_VECTOR_KEY_LENGTH:
+            raise IngestError(
+                f"主键长度 {len(key)} 超出 1~{MAX_VECTOR_KEY_LENGTH} 字符: "
+                f"{key[:80]}"
+            )
     for start in range(0, len(unique_keys), MAX_DELETE_BATCH):
         batch = unique_keys[start : start + MAX_DELETE_BATCH]
         oss._oss_vector_request(

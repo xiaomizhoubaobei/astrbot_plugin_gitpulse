@@ -45,12 +45,25 @@ def _build_options(args: argparse.Namespace) -> IngestOptions:
     list_mode = bool(getattr(args, "list_repos", False))
     list_vectors_mode = bool(getattr(args, "list_vectors", False))
     delete_mode = bool(getattr(args, "delete", False))
+    delete_keys_mode = bool(getattr(args, "delete_keys", None))
     index_info_mode = bool(getattr(args, "index_info", False))
     show_mode = bool(getattr(args, "show_vectors", None))
     if args.with_data and not show_mode:
         raise IngestError("--with-data 只能与 --show-vectors 搭配使用")
     if args.with_text and not list_vectors_mode:
         raise IngestError("--with-text 只能与 --list-vectors 搭配使用")
+    if delete_keys_mode and (
+        list_mode
+        or list_vectors_mode
+        or delete_mode
+        or index_info_mode
+        or show_mode
+        or args.query
+        or args.repo
+        or args.all_repos
+        or args.inputs
+    ):
+        raise IngestError("--delete-keys 不能与其它操作、输入或 --repo 混用")
     if list_vectors_mode and (
         list_mode
         or delete_mode
@@ -102,6 +115,7 @@ def _build_options(args: argparse.Namespace) -> IngestOptions:
         list_mode
         or list_vectors_mode
         or delete_mode
+        or delete_keys_mode
         or index_info_mode
         or show_mode
         or not args.dry_run
@@ -111,6 +125,7 @@ def _build_options(args: argparse.Namespace) -> IngestOptions:
             list_mode
             or list_vectors_mode
             or delete_mode
+            or delete_keys_mode
             or index_info_mode
             or show_mode
         )
@@ -154,7 +169,7 @@ def _build_options(args: argparse.Namespace) -> IngestOptions:
         raise IngestError("retries 不能为负数")
 
     repo: str | None
-    if list_mode or index_info_mode or show_mode:
+    if list_mode or index_info_mode or show_mode or delete_keys_mode:
         repo = ""
     elif delete_mode or list_vectors_mode:
         repo = chunking.normalize_repo(args.repo)
@@ -260,6 +275,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--delete",
         action="store_true",
         help="删除 --repo 指定仓库的全部向量；建议先加 --dry-run 预览",
+    )
+    parser.add_argument(
+        "--delete-keys",
+        nargs="+",
+        metavar="KEY",
+        help="按主键删除指定向量（不可恢复，建议先加 --dry-run 预览）",
     )
     parser.add_argument(
         "--repo",
@@ -386,6 +407,34 @@ def run_query(
     return len(results)
 
 
+def run_delete_keys(
+    options: IngestOptions, keys: Sequence[str], dry_run: bool = False
+) -> int:
+    """按主键删除向量，返回提交删除的 key 数量."""
+    unique_keys = list(dict.fromkeys(key for key in keys if key))
+    if not unique_keys:
+        raise IngestError("至少需要一个向量主键")
+    for key in unique_keys:
+        if not 1 <= len(key) <= vectors.MAX_VECTOR_KEY_LENGTH:
+            raise IngestError(
+                f"主键长度 {len(key)} 超出 1~{vectors.MAX_VECTOR_KEY_LENGTH} 字符: "
+                f"{key[:80]}"
+            )
+
+    if dry_run:
+        for key in unique_keys:
+            print(f"[dry-run] {key}")
+        print(
+            f"[dry-run] 将删除 {len(unique_keys)} 条向量（不可恢复）",
+            file=sys.stderr,
+        )
+        return 0
+
+    count = vectors.delete_vectors(options.oss, options.oss.index, unique_keys)
+    print(f"已删除 {count} 条向量（不可恢复）", file=sys.stderr)
+    return 0
+
+
 def _vector_sort_key(item: dict[str, Any]) -> tuple[str, int, str]:
     """按 source / chunk / key 排序，便于人工比对."""
     metadata = item.get("metadata")
@@ -508,6 +557,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 or args.list_repos
                 or args.list_vectors
                 or args.delete
+                or args.delete_keys is not None
                 or args.index_info
                 or args.show_vectors is not None
             )
@@ -515,7 +565,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         ):
             raise IngestError(
                 "请提供输入文件，或使用 --query / --list-repos / "
-                "--list-vectors / --index-info / --show-vectors / --delete"
+                "--list-vectors / --index-info / --show-vectors / "
+                "--delete / --delete-keys"
             )
 
         options = _build_options(args)
@@ -545,6 +596,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     print(f"{count:>6}  {repo}")
                     total += count
                 print(f"{total:>6}  TOTAL")
+            return 0
+
+        if args.delete_keys is not None:
+            run_delete_keys(options, args.delete_keys, args.dry_run)
             return 0
 
         if args.delete:
