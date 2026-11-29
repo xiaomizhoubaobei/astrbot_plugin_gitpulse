@@ -204,7 +204,7 @@ python .claude/skills/vector-knowledge/scripts/vector_ingest.py \
   --query "端口被占用" --top-k 3 --json
 ```
 
-> 向量写入后索引更新有短暂延迟（约数十秒），刚写入的内容可能暂时检索不到。
+> `PutVectors` 写入后约 2~3 秒即可检索到；索引刚创建后的 30 秒内召回率较低。
 > 检索模式与写入模式互斥，不能同时传 `--query` 和输入文件。
 
 ## 输入格式
