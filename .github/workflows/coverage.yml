@@ -8,9 +8,15 @@ on:
   push:
     branches:
       - main
+    # 仅源码/workflow 自身变更触发：纯文档、配置类提交不再空跑三个
+    # Python 版本的测试矩阵（口径与 CodeQL/DevSkim 的 paths 过滤一致）。
+    paths:
+      - '**.py'
+      - '.github/workflows/coverage.yml'
   pull_request:
     branches:
       - main
+    # PR 不设 paths 过滤：PR 是不可信来源，任何变更都应完整跑测试矩阵
 
 # 同一分支/PR 的旧运行自动取消，避免重复上报造成徽章抖动
 concurrency:

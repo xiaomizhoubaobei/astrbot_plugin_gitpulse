@@ -18,9 +18,16 @@ name: tfsec
 on:
   push:
     branches: [ "main" ]
+    # IaC 面过滤：本仓库当前无 .tf/Dockerfile，IaC 变更实际只落在 workflow YAML，
+    # 纯文档/配置类提交不再空跑（空扫描只报告不失败，加过滤仅为降噪）。
+    paths:
+      - '**.tf'
+      - 'Dockerfile*'
+      - '.github/workflows/**'
   pull_request:
     branches: [ "main" ]
-  # 支持手动触发，便于排障与补跑
+    # PR 不设 paths 过滤：本仓库 IaC 变更同样可能出现在 PR，PR 应完整扫描
+  # 支持手动触发，便于排障与补跑（workflow_dispatch 不受 paths 约束）
   workflow_dispatch:
 
 # 最小权限：无 OIDC 联邦 / 云身份需求，**不授予** id-token: write——

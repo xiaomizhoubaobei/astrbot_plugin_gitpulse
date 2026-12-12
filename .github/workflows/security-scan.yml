@@ -3,10 +3,15 @@ name: '安全扫描'
 on:
   push:
     branches: [ "main" ]
+    # 仅源码/workflow 自身变更触发：纯文档、配置类提交不再空跑安全扫描
+    paths:
+      - '**.py'
+      - '.github/workflows/security-scan.yml'
   pull_request:
     branches: [ "main" ]
+    # PR 不设 paths 过滤：PR 是不可信来源，任何变更都应过安全扫描
   schedule:
-    - cron: '0 0 * * 1'  # 每周一运行
+    - cron: '0 0 * * 1'  # 每周一运行（不受 paths 约束，定时全量扫描）
 
 # 最小权限：仅需读取仓库内容与 Actions 元数据。
 permissions:
