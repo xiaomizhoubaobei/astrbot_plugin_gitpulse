@@ -1,0 +1,43 @@
+# 议题自动标签流水线
+#
+# 根据 .github/issue-labeler.yml 的规则，为议题正文匹配「类型:*」标签
+# （github/issue-labeler：命中则加标签，正文变更后未命中则自动撤销）。
+#
+# ⚠️ 触发只限 issues，不挂 pull_request：issue-labeler 的「未命中即移除」
+# 语义会与 actions/labeler（labeler.yml）打 模块:* 标签的流水线冲突——
+# PR 事件上跑它会把 模块:* 标签剥掉，故两流水线严格隔离。
+#
+# 源仓库: `https://github.com/github/issue-labeler`
+# 配置格式: https://github.com/github/issue-labeler#readme
+name: '议题标签'
+
+on:
+  issues:
+    types: [ opened, edited ]
+
+# 议题正文匹配 + 打/撤标签；与 PR 侧流水线权限面互不重叠。
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  label:
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 加固运行器（审计所有出站调用）
+        uses: step-security/harden-runner@dc2769abcc0fcfbadfc1df54081c1608579ef6b2 # v2.22.2
+        with:
+          egress-policy: audit
+      # SHA pinning：钉到完整 commit SHA 并注释版本（docs.github.com《Secure use
+      # of actions》推荐做法，可变 tag 存在被篡改风险）。SHA 经 GitHub API 验证：
+      # v3.5 = ccca1e16fcb66762200e616fc29b57b940c1cb67
+      - uses: github/issue-labeler@ccca1e16fcb66762200e616fc29b57b940c1cb67 # v3.5
+        with:
+          configuration-path: .github/issue-labeler.yml
+          include-title: 1
+          # v3.5 起 enable-versioned-regex 为必填 input（README 基础示例
+          # 未列，未提供即报 Input required and not supplied）：
+          # 关闭版本化正则（与 .github/labeler*.yml 的多版本联动机制无关）。
+          enable-versioned-regex: 0

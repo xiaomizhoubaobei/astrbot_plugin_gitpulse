@@ -1,0 +1,37 @@
+# 拉取请求自动标签流水线
+#
+# 根据 .github/labeler.yml 的规则，为 PR 变更文件打 模块:* 标签。
+# 纯标注流水线：不执行被测代码、无 secret 可窃取，因此用 pull_request
+# 事件而非 pull_request_target（后者自 2026-12-02 起公共仓库默认封禁）。
+#
+# 源仓库: `https://github.com/actions/labeler`
+# 配置格式: https://github.com/actions/labeler#create-githublabeleryml
+name: '拉取请求标签'
+
+on:
+  pull_request:
+    branches: [ "main" ]
+
+# 读配置文件(.github/labeler.yml) + 给 PR 打标。
+# 不给 issues: write：标签应预先在仓库设置中创建，自动创建标签属额外权限面。
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  labeler:
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 加固运行器（审计所有出站调用）
+        uses: step-security/harden-runner@dc2769abcc0fcfbadfc1df54081c1608579ef6b2 # v2.22.2
+        with:
+          egress-policy: audit
+      # SHA pinning：钉到完整 commit SHA 并注释版本（docs.github.com《Secure use
+      # of actions》推荐做法，可变 tag 存在被篡改风险）。SHA 经 GitHub API 验证：
+      # v7.0.0 = bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13
+      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          configuration-path: .github/labeler.yml
+          dot: true
