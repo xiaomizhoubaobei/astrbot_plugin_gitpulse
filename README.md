@@ -141,7 +141,7 @@ astrbot_plugin_gitpulse/
 
 ## 依赖
 
-- [aiohttp](https://docs.aiohttp.org/) ≥ 3.11.0 - 异步 HTTP 服务器
+- [aiohttp](https://docs.aiohttp.org/) ≥ 3.14.5 - 异步 HTTP 服务器
 
 ## 开发计划
 

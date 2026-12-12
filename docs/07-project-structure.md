@@ -160,10 +160,10 @@ from astrbot.api import all as api
 
 ## 依赖项
 
-### runtime.txt
+### requirements.txt
 
 ```
-aiohttp>=3.11.0
+aiohttp>=3.14.5
 ```
 
 ### AstrBot API
