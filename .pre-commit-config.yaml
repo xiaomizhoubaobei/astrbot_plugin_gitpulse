@@ -61,7 +61,7 @@ repos:
   hooks:
   - id: shellcheck
 - repo: https://github.com/pylint-dev/pylint
-  rev: v4.2.0b1
+  rev: v4.2.0
   hooks:
   - id: pylint
     # 只做「真错误」守卫（E 级），不引入风格/设计类存量告警：
